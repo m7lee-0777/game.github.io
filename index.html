@@ -248,6 +248,10 @@ function startLocalMode() {
   cleanupPeer();
   role = 'local';
   myId = 'host';
+  fighters = [];
+  addFighter('host', false);
+  addFighter('bot_1', true);
+  resetRound(false);
   hideLobby();
   updateStageLabel();
   setStatus('로컬 연습 모드 (1P vs 봇)');
@@ -255,7 +259,7 @@ function startLocalMode() {
 
 function copyInviteLink() {
   const code = roomInput.value.trim();
-  if (!code) return setStatus('방 코드가 없습니다!');
+  if (!code || code === PUBLIC_ROOM_ID) return setStatus('일반 방 코드가 없습니다! [방 만들기]를 눌러주세요.');
   const url = `${location.origin}${location.pathname}?room=${encodeURIComponent(code)}`;
   const tmp = document.createElement('input');
   tmp.value = url;
@@ -267,10 +271,13 @@ function copyInviteLink() {
 }
 
 function quickMatch() {
-  roomInput.value = PUBLIC_ROOM_ID;
+  // 공개방은 입력창의 개인 방 코드를 덮어쓰지 않도록 분리
   cleanupPeer();
   role = 'host';
   myId = 'host';
+  fighters = [];
+  addFighter('host', false);
+  resetRound(false);
   setStatus('빠른 매칭 중...');
   try {
     peer = new Peer(PUBLIC_ROOM_ID);
@@ -310,9 +317,9 @@ function quickMatch() {
   });
   peer.on('error', err => {
     if (err.type === 'unavailable-id') {
-      // 이미 누군가 공개 방을 만들었으면 자동으로 게스트로 입장
-      setStatus('진행 중인 방 발견! 자동 입장 중...');
-      joinRoom();
+      // 이미 누군가 공개 방을 만들었으면 입력창 코드는 건드리지 않고 공개방으로만 입장
+      setStatus('진행 중인 공개 방 발견! 자동 입장 중...');
+      joinRoom(PUBLIC_ROOM_ID);
     } else {
       setStatus('에러: ' + err.type);
       role = 'local';
@@ -335,7 +342,63 @@ function cleanupPeer() {
 }
 
 function createRoom() {
-  const code = roomInput.value.trim();
+  let code = roomInput.value.trim();
+  if (!code || code === PUBLIC_ROOM_ID) {
+    code = 'MYFIGHT-' + Math.floor(1000 + Math.random() * 9000);
+    roomInput.value = code;
+  }
+  cleanupPeer();
+  role = 'host';
+  myId = 'host';
+  // 방 만들 때는 봇 없이 방장(1P) 혼자만 배치
+  fighters = [];
+  addFighter('host', false);
+  resetRound(false);
+  setStatus('방 생성 중...');
+  try {
+    peer = new Peer(code);
+  } catch (e) {
+    role = 'local';
+    if (String(e.message).includes('not allowed in Canvas')) {
+      return setStatus('미리보기(Canvas)에서는 P2P가 차단됩니다. GitHub Pages 링크나 일반 브라우저에서 열고, 여기서는 [혼자/로컬 연습하기]를 눌러주세요!');
+    }
+    return setStatus('PeerJS 초기화 실패: ' + e.message);
+  }
+  peer.on('open', id => {
+    hideLobby();
+    updateStageLabel();
+    setStatus(`방장 대기 중 (코드: ${id}, 현재 1명)`);
+  });
+  peer.on('connection', conn => {
+    const pid = 'p_' + Math.floor(Math.random() * 100000);
+    hostConns.set(pid, conn);
+    addFighter(pid, false);
+    conn.on('data', data => {
+      if (!data) return;
+      if (data.type === 'input') {
+        remoteInputs[pid] = data.input;
+      } else if (data.type === 'reset') {
+        nextStage();
+        resetRound(true);
+        broadcastState();
+      }
+    });
+    conn.on('close', () => {
+      hostConns.delete(pid);
+      delete remoteInputs[pid];
+      fighters = fighters.filter(f => f.id !== pid);
+      setStatus(`플레이어 퇴장 (현재 ${1 + hostConns.size}명)`);
+    });
+    setStatus(`플레이어 입장! (현재 ${1 + hostConns.size}명)`);
+  });
+  peer.on('error', err => {
+    setStatus('에러: ' + err.type);
+    role = 'local';
+  });
+}
+
+function joinRoom(targetCode) {
+  const code = (typeof targetCode === 'string' ? targetCode : roomInput.value).trim();
   if (!code) return setStatus('방 코드를 입력하세요!');
   cleanupPeer();
   role = 'host';
@@ -567,7 +630,7 @@ function resetRound(fullReset) {
     fighters = [];
     if (keepIds.length === 0) {
       addFighter('host', false);
-      addFighter('bot_1', true);
+      if (role === 'local') addFighter('bot_1', true);
     } else {
       keepIds.forEach(k => addFighter(k.id, k.isBot));
     }
@@ -915,11 +978,11 @@ function drawFighter(f) {
 
   ctx.restore();
 
-  // 상단 정보
+  // 상단 정보 (깔끔한 1P 스타일)
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 12px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(`${f.label} ${'♥'.repeat(f.lives)}`, cx, f.y - 16);
+  ctx.fillText(f.label, cx, f.y - 16);
   ctx.fillStyle = '#300';
   ctx.fillRect(cx - 22, f.y - 11, 44, 6);
   ctx.fillStyle = f.color;
